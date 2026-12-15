@@ -23,6 +23,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 private data class Mark(val x: Float, val y: Float, val size: Float, val hue: Float, val density: Float)
+private data class TouchState(var x: Float, var y: Float, var lastTime: Long, val downTime: Long)
 
 class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.Renderer {
     private val marks = CopyOnWriteArrayList<Mark>()
@@ -30,10 +31,7 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
     private var program = 0
     private var widthPx = 1
     private var heightPx = 1
-    private var lastX = Float.NaN
-    private var lastY = Float.NaN
-    private var lastTime = 0L
-    private var downTime = 0L
+    private val touches = HashMap<Int, TouchState>()
     @Volatile private var videoRecorder: Mp4Recorder? = null
     private var lastVideoFrameNs = 0L
     private val vertexShader = """
@@ -166,31 +164,42 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val i=e.actionIndex
-                addMark(e.getX(i),e.getY(i),e.getSize(i),0.0f)
-                lastX=e.getX(i); lastY=e.getY(i); lastTime=System.currentTimeMillis(); downTime=lastTime
+                val i = e.actionIndex
+                val id = e.getPointerId(i)
+                val now = e.eventTime
+                val x = e.getX(i)
+                val y = e.getY(i)
+                touches[id] = TouchState(x, y, now, now)
+                addMark(x, y, e.getSize(i), 0.02f, 0L)
             }
             MotionEvent.ACTION_MOVE -> {
-                val now=System.currentTimeMillis()
+                val now = e.eventTime
                 for (i in 0 until e.pointerCount) {
-                    val x=e.getX(i); val y=e.getY(i)
-                    val dx=x-lastX; val dy=y-lastY
-                    val distance=sqrt(dx*dx+dy*dy)
-                    val speed=distance/max(1L,now-lastTime).toFloat()
-                    val hue=speedToHue(speed)
-                    val spacing=max(3f,min(10f, e.getSize(i)*22f))
-                    val steps=max(1,(distance/spacing).toInt())
+                    val id = e.getPointerId(i)
+                    val state = touches[id] ?: continue
+                    val x = e.getX(i)
+                    val y = e.getY(i)
+                    val dx = x - state.x
+                    val dy = y - state.y
+                    val distance = sqrt(dx * dx + dy * dy)
+                    val elapsed = max(1L, now - state.lastTime)
+                    val hue = speedToHue(distance / elapsed.toFloat())
+                    val spacing = max(3f, min(10f, e.getSize(i) * 22f))
+                    val steps = max(1, (distance / spacing).toInt())
+                    val age = now - state.downTime
                     for (n in 1..steps) {
-                        val t=n.toFloat()/steps
-                        addMark(lastX+dx*t,lastY+dy*t,e.getSize(i),hue)
+                        val t = n.toFloat() / steps
+                        addMark(state.x + dx * t, state.y + dy * t, e.getSize(i), hue, age)
                     }
-                    lastX=x; lastY=y
+                    state.x = x
+                    state.y = y
+                    state.lastTime = now
                 }
-                lastTime=now
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                lastX=Float.NaN; lastY=Float.NaN
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                touches.remove(e.getPointerId(e.actionIndex))
             }
+            MotionEvent.ACTION_CANCEL -> touches.clear()
         }
         return true
     }
