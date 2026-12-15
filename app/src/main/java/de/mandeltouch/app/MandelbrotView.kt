@@ -209,8 +209,7 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
         return (0.02f + min(1f,speed/2.2f)*0.78f)
     }
 
-    private fun addMark(x: Float,y: Float,touchSize: Float,hue: Float) {
-        val age=(System.currentTimeMillis()-downTime).coerceAtLeast(0L)
+    private fun addMark(x: Float,y: Float,touchSize: Float,hue: Float,age: Long) {
         val base=12f + min(90f,age/90f)
         val size=(base + touchSize*28f).coerceIn(8f,150f)
         val density=(0.35f+touchSize*1.7f).coerceIn(0.2f,1f)
