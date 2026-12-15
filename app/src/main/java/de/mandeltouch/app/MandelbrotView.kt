@@ -1,11 +1,14 @@
 package de.mandeltouch.app
 
 import android.content.Context
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.os.Environment
+import android.os.Build
+import android.provider.MediaStore
 import android.view.MotionEvent
 import java.io.File
 import java.io.FileOutputStream
@@ -240,10 +243,26 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
                     pixels[(h-1-y)*w+x]=Color.rgb(r,g,b)
                 }
                 val bmp=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
-                val dir=File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),"MandelTouch")
-                dir.mkdirs()
                 val name="MandelTouch_"+SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(Date())+".jpg"
-                FileOutputStream(File(dir,name)).use { bmp.compress(Bitmap.CompressFormat.JPEG,95,it) }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val values=ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME,name)
+                        put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/MandelTouch")
+                        put(MediaStore.Images.Media.IS_PENDING,1)
+                    }
+                    val uri=context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values)
+                        ?: throw IllegalStateException("JPG konnte nicht angelegt werden")
+                    val output=context.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("JPG konnte nicht geöffnet werden")
+                    output.use { bmp.compress(Bitmap.CompressFormat.JPEG,95,it) }
+                    val ready=ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING,0) }
+                    context.contentResolver.update(uri,ready,null,null)
+                } else {
+                    val dir=File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES),"MandelTouch")
+                    dir.mkdirs()
+                    FileOutputStream(File(dir,name)).use { bmp.compress(Bitmap.CompressFormat.JPEG,95,it) }
+                }
                 bmp.recycle()
                 post { done(true) }
             } catch (_: Exception) { post { done(false) } }
