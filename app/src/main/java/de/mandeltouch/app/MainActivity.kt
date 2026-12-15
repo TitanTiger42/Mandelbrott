@@ -1,6 +1,7 @@
 package de.mandeltouch.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
 import android.view.Gravity
@@ -8,6 +9,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
+import java.io.File
 
 class MainActivity : Activity() {
     private lateinit var art: MandelbrotView
@@ -15,6 +17,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -58,6 +61,31 @@ class MainActivity : Activity() {
         }
         root.addView(bar, LinearLayout.LayoutParams(-1, 56))
         setContentView(root)
+        showPreviousCrashIfAny()
+    }
+
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                openFileOutput("mandeltouch_crash.txt", MODE_PRIVATE).use { out ->
+                    out.write(("Thread: " + thread.name + "\\n" + android.util.Log.getStackTraceString(error)).toByteArray(Charsets.UTF_8))
+                }
+            } catch (_: Exception) {}
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    private fun showPreviousCrashIfAny() {
+        val file = File(filesDir, "mandeltouch_crash.txt")
+        if (!file.exists()) return
+        val report = try { file.readText().take(5000) } catch (_: Exception) { "Fehlerbericht konnte nicht gelesen werden." }
+        file.delete()
+        AlertDialog.Builder(this)
+            .setTitle("MandelTouch – Fehlerdiagnose")
+            .setMessage(report)
+            .setPositiveButton("Schließen", null)
+            .show()
     }
 
     override fun onPause() { super.onPause(); if (::art.isInitialized) art.onPause() }
