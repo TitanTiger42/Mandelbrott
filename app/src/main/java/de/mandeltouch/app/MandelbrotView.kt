@@ -34,6 +34,8 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
     private var lastY = Float.NaN
     private var lastTime = 0L
     private var downTime = 0L
+    @Volatile private var videoRecorder: Mp4Recorder? = null
+    private var lastVideoFrameNs = 0L
     private val vertexShader = """
         attribute vec2 aPos;
         attribute float aSize;
@@ -128,6 +130,37 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
         GLES20.glDrawArrays(GLES20.GL_POINTS,0,snapshot.size)
         GLES20.glDisableVertexAttribArray(pos); GLES20.glDisableVertexAttribArray(size)
         GLES20.glDisableVertexAttribArray(hue); GLES20.glDisableVertexAttribArray(density)
+        val activeRecorder = videoRecorder
+        val nowNs = System.nanoTime()
+        if (activeRecorder != null && nowNs - lastVideoFrameNs >= 66_666_667L) {
+            lastVideoFrameNs = nowNs
+            val pixels = ByteBuffer.allocateDirect(widthPx * heightPx * 4)
+            GLES20.glReadPixels(0, 0, widthPx, heightPx, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+            val frame = ByteArray(widthPx * heightPx * 4)
+            pixels.position(0)
+            pixels.get(frame)
+            try { activeRecorder.addFrame(frame) } catch (_: Exception) {}
+        }
+    }
+
+    fun startVideo(done: (Boolean) -> Unit) {
+        queueEvent {
+            try {
+                if (videoRecorder == null) videoRecorder = Mp4Recorder(context, widthPx, heightPx)
+                post { done(true) }
+            } catch (_: Exception) {
+                videoRecorder = null
+                post { done(false) }
+            }
+        }
+    }
+
+    fun stopVideo(done: (String?) -> Unit) {
+        queueEvent {
+            val result = try { videoRecorder?.finish() } catch (_: Exception) { null }
+            videoRecorder = null
+            post { done(result) }
+        }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
