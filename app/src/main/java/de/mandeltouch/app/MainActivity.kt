@@ -11,6 +11,9 @@ import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
+    private var graphicsView: MandelbrotView? = null
+    private var graphicsStarted = false
+
     private fun installCrashLogger() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -37,13 +40,13 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(12, 12, 18))
         }
         val title = TextView(this).apply {
-            text = "MandelTouch – Diagnose"
+            text = "MandelTouch – Diagnose 2"
             textSize = 23f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
         }
         val message = TextView(this).apply {
-            text = "Der Starttest verwendet absichtlich noch keine Grafik-Engine.\n\nWenn diese Anzeige sichtbar bleibt, funktioniert der grundlegende App-Start. Danach testen wir die Grafik getrennt."
+            text = "Dieser Test verwendet eine besonders kompatible OpenGL-Konfiguration (RGB565)."
             textSize = 16f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -54,10 +57,13 @@ class MainActivity : Activity() {
             isAllCaps = false
             setOnClickListener {
                 try {
-                    val view = MandelbrotView(this@MainActivity)
-                    setContentView(view)
+                    graphicsView = MandelbrotView(this@MainActivity)
+                    setContentView(graphicsView)
+                    graphicsView?.onResume()
+                    graphicsStarted = true
                 } catch (e: Throwable) {
-                    Toast.makeText(this@MainActivity, "Grafik konnte nicht gestartet werden: " + e.message, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, "Grafikstart fehlgeschlagen: " + (e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
+                    graphicsView = null
                     setContentView(root)
                 }
             }
@@ -66,5 +72,15 @@ class MainActivity : Activity() {
         root.addView(message)
         root.addView(test)
         setContentView(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (graphicsStarted) graphicsView?.onResume()
+    }
+
+    override fun onPause() {
+        graphicsView?.onPause()
+        super.onPause()
     }
 }
