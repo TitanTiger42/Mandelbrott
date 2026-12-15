@@ -8,19 +8,20 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * Minimaler EGL/GLES2-Diagnosetest.
- * Absichtlich kein Shader, keine Touch-Verarbeitung und keine Videoaufnahme.
+ * Robuster GLES2-Diagnosetest mit verbreitetem RGB565-EGL-Format.
  */
 class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.Renderer {
     init {
+        // GLES 2.0 mit RGB565 statt RGBA8888: möglichst breite Gerätekompatibilität.
         setEGLContextClientVersion(2)
-        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+        setEGLConfigChooser(5, 6, 5, 0, 16, 0)
+        preserveEGLContextOnPause = false
         setRenderer(this)
         renderMode = RENDERMODE_CONTINUOUSLY
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        Log.i("MandelTouch", "GLES2 surface created")
+        Log.i("MandelTouch", "GLES2 surface created (RGB565)")
         GLES20.glClearColor(0.02f, 0.02f, 0.04f, 1.0f)
     }
 
