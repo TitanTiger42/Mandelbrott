@@ -11,6 +11,7 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
     private lateinit var art: MandelbrotView
+    private var recording = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,7 +43,19 @@ class MainActivity : Activity() {
         tool("Reset") { art.clear() }
         tool("Undo") { art.undo() }
         tool("JPG") { art.saveJpeg { ok -> Toast.makeText(this, if (ok) "JPG gespeichert" else "Speichern fehlgeschlagen", Toast.LENGTH_SHORT).show() } }
-        tool("MP4") { Toast.makeText(this, "Videoexport wird in einer späteren Version ergänzt.", Toast.LENGTH_LONG).show() }
+        tool("MP4") {
+            if (!recording) {
+                art.startVideo { ok ->
+                    recording = ok
+                    Toast.makeText(this, if (ok) "MP4-Aufnahme läuft" else "MP4-Aufnahme konnte nicht gestartet werden", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                art.stopVideo { path ->
+                    recording = false
+                    Toast.makeText(this, if (path != null) "MP4 gespeichert: Movies/MandelTouch" else "MP4 konnte nicht gespeichert werden", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         root.addView(bar, LinearLayout.LayoutParams(-1, 56))
         setContentView(root)
     }
