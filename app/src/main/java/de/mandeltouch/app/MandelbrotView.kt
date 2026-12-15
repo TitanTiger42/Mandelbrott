@@ -111,7 +111,7 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val snapshot = marks.toList()
-        if (snapshot.isEmpty() || program == 0) return
+        if (program == 0) return
         val data = ByteBuffer.allocateDirect(snapshot.size * 5 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         snapshot.forEach {
             data.put(it.x); data.put(it.y); data.put(it.size); data.put(it.hue); data.put(it.density)
