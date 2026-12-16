@@ -255,7 +255,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
                 }
             }
             paint.style=Paint.Style.FILL
-            val halo=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.argb(55,Color.red(color),Color.green(color),Color.blue(color)) }
+            val halo=Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color=Color.argb(55,Color.red(color),Color.green(color),Color.blue(color)) }
             c.drawCircle(f.x,f.y,radius*0.55f,halo)
         }
     }
