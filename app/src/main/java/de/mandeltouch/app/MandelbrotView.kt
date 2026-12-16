@@ -31,10 +31,11 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
     private val history = ArrayDeque<Bitmap>()
     private var textureId = 0
     private var program = 0
-    private var aspectHandle = -1
+    private var backgroundHandle = -1
     private var textureHandle = -1
     private var posHandle = -1
     private var uvHandle = -1
+    private var whiteBackground = false
     private var widthPx = 1
     private var heightPx = 1
     private lateinit var vertices: FloatBuffer
@@ -51,31 +52,13 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
     """.trimIndent()
 
     private val fragmentShader = """
-        precision highp float;
+        precision mediump float;
         varying vec2 vUv;
-        uniform float uAspect;
         uniform sampler2D uDrawing;
-        vec3 palette(float t){
-          vec3 a=vec3(0.50,0.48,0.52), b=vec3(0.48,0.43,0.38);
-          vec3 c=vec3(1.0,1.0,1.0), d=vec3(0.00,0.10,0.20);
-          return a+b*cos(6.28318*(c*t+d));
-        }
+        uniform vec3 uBackground;
         void main(){
-          vec2 c=vec2((vUv.x-0.5)*3.25*uAspect-0.52,(vUv.y-0.5)*3.25);
-          vec2 z=vec2(0.0); float iter=0.0; const float maxIter=220.0;
-          for(int i=0;i<220;i++){
-            if(dot(z,z)>256.0) break;
-            z=vec2(z.x*z.x-z.y*z.y,2.0*z.x*z.y)+c; iter+=1.0;
-          }
-          vec3 base;
-          if(iter>=maxIter) base=vec3(0.006,0.009,0.018);
-          else {
-            float smoothIter=iter+1.0-log2(max(1.0,log2(max(dot(z,z),1.0001))));
-            float t=clamp(smoothIter/48.0,0.0,1.0);
-            base=palette(t*2.7+0.12)*(0.72+0.28*sin(smoothIter*0.13));
-          }
           vec4 ink=texture2D(uDrawing,vec2(vUv.x,1.0-vUv.y));
-          gl_FragColor=vec4(mix(base,ink.rgb,ink.a),1.0);
+          gl_FragColor=vec4(mix(uBackground,ink.rgb,ink.a),1.0);
         }
     """.trimIndent()
 
@@ -114,7 +97,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
         if(status[0]==0){ Log.e("MandelTouch",GLES20.glGetProgramInfoLog(program)); program=0; return }
         posHandle=GLES20.glGetAttribLocation(program,"aPosition")
         uvHandle=GLES20.glGetAttribLocation(program,"aUv")
-        aspectHandle=GLES20.glGetUniformLocation(program,"uAspect")
+        backgroundHandle=GLES20.glGetUniformLocation(program,"uBackground")
         textureHandle=GLES20.glGetUniformLocation(program,"uDrawing")
         textureId=IntArray(1).also{GLES20.glGenTextures(1,it,0)}[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,textureId)
@@ -149,7 +132,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
         GLES20.glClearColor(0.006f,0.009f,0.018f,1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         if(program==0) return
         GLES20.glUseProgram(program)
-        GLES20.glUniform1f(aspectHandle,widthPx.toFloat()/heightPx)
+        if (whiteBackground) GLES20.glUniform3f(backgroundHandle,1f,1f,1f) else GLES20.glUniform3f(backgroundHandle,0f,0f,0f)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,textureId)
         GLES20.glUniform1i(textureHandle,0)
         vertices.position(0); GLES20.glEnableVertexAttribArray(posHandle)
@@ -182,6 +165,8 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
         }
     }
 
+    fun toggleBackground(): Boolean { whiteBackground = !whiteBackground; return whiteBackground }
+
     override fun onTouchEvent(event:MotionEvent):Boolean {
         val now=System.currentTimeMillis()
         synchronized(fingers) {
@@ -199,13 +184,33 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
                     for(i in 0 until event.pointerCount) {
                         val id=event.getPointerId(i); val f=fingers[id]?:continue
                         val x=event.getX(i); val y=event.getY(i)
-                        val dt=(now-(f.started)).coerceAtLeast(1L).toFloat()
                         val distance=hypot(x-f.lastX,y-f.lastY)
                         f.speed=(distance/65f).coerceIn(0f,8f)
                         f.x=x; f.y=y
                         val touch=event.getTouchMajor(i)
-                        f.size=(touch.coerceAtLeast(16f)*0.42f).coerceIn(7f,42f)
-                        if(distance>1.5f) { grow(f,id); f.lastX=x; f.lastY=y }
+                        f.size=(touch.coerceAtLeast(22f)*0.48f).coerceIn(10f,58f)
+                        if(distance>0.5f) {
+                            synchronized(this) {
+                                val c=drawingCanvas
+                                if(c!=null) {
+                                    val col=spectrum(f.speed)
+                                    paint.style=Paint.Style.STROKE
+                                    paint.strokeCap=Paint.Cap.ROUND
+                                    paint.strokeJoin=Paint.Join.ROUND
+                                    paint.strokeWidth=(f.size*0.72f).coerceIn(5f,42f)
+                                    paint.color=Color.argb(235,Color.red(col),Color.green(col),Color.blue(col))
+                                    c.drawLine(f.lastX,f.lastY,x,y,paint)
+                                    val steps=ceil(distance/5f).toInt().coerceIn(1,80)
+                                    for(k in 1..steps) {
+                                        val t=k.toFloat()/steps
+                                        val px=f.lastX+(x-f.lastX)*t
+                                        val py=f.lastY+(y-f.lastY)*t
+                                        if(k%3==0) sprout(c,px,py,f.size*0.65f,col,f.seed+k+now.toInt()/90)
+                                    }
+                                }
+                            }
+                            f.lastX=x; f.lastY=y
+                        }
                     }
                     uploadDrawing()
                 }
@@ -222,41 +227,67 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
     private fun grow(f:Finger,id:Int) {
         synchronized(this) {
             val c=drawingCanvas?:return
-            val elapsed=((System.currentTimeMillis()-f.started)/1000f).coerceIn(0f,20f)
-            val radius=(f.size*(0.8f+elapsed*0.10f)).coerceIn(6f,55f)
+            val elapsed=((System.currentTimeMillis()-f.started)/1000f).coerceAtLeast(0f)
+            val radius=(f.size*0.7f+elapsed*10f).coerceAtMost(190f)
             val color=spectrum(f.speed)
-            val rnd=java.util.Random((f.seed.toLong()+System.nanoTime()/1000000L/80L+id).toLong())
-            val branches=(3+f.size/7f).toInt().coerceIn(3,10)
-            repeat(branches) { n ->
-                val angle=(2.0*PI*n/branches+rnd.nextDouble()*0.55).toFloat()
-                val length=radius*(1.2f+rnd.nextFloat()*2.6f)
-                val bend=(rnd.nextFloat()-0.5f)*1.1f
-                val path=Path()
-                path.moveTo(f.x,f.y)
-                val x1=f.x+cos(angle+bend*0.3f)*length*0.35f
-                val y1=f.y+sin(angle+bend*0.3f)*length*0.35f
-                val x2=f.x+cos(angle+bend)*length
-                val y2=f.y+sin(angle+bend)*length
-                path.cubicTo(x1,y1,x1+cos(angle+1.2f)*radius,y1+sin(angle+1.2f)*radius,x2,y2)
-                paint.style=Paint.Style.STROKE; paint.strokeCap=Paint.Cap.ROUND
-                paint.strokeWidth=(radius*0.12f).coerceAtLeast(1.4f)
-                paint.color=Color.argb(205,Color.red(color),Color.green(color),Color.blue(color))
-                c.drawPath(path,paint)
-                repeat(2) { b ->
-                    val bx=x1+(x2-x1)*(0.35f+b*0.28f)
-                    val by=y1+(y2-y1)*(0.35f+b*0.28f)
-                    val branch=Path(); branch.moveTo(bx,by)
-                    val a=angle+(if(b==0) -1 else 1)*(0.55f+rnd.nextFloat()*0.65f)
-                    val ex=bx+cos(a)*length*0.42f; val ey=by+sin(a)*length*0.42f
-                    branch.quadTo(bx+cos(a+0.7f)*radius,by+sin(a+0.7f)*radius,ex,ey)
-                    paint.strokeWidth=(radius*0.065f).coerceAtLeast(1f)
-                    paint.color=Color.argb(145,Color.red(color),Color.green(color),Color.blue(color))
-                    c.drawPath(branch,paint)
-                }
+            val halo=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color=Color.argb(18,Color.red(color),Color.green(color),Color.blue(color))
+                style=Paint.Style.FILL
             }
-            paint.style=Paint.Style.FILL
-            val halo=Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color=Color.argb(55,Color.red(color),Color.green(color),Color.blue(color)) }
-            c.drawCircle(f.x,f.y,radius*0.55f,halo)
+            c.drawCircle(f.x,f.y,(f.size*0.55f).coerceAtLeast(8f),halo)
+            val rnd=java.util.Random((f.seed.toLong()+elapsed.toInt()*31L+id).toLong())
+            val count=12
+            for(n in 0 until count) {
+                val angle=2.0*PI*n/count+rnd.nextDouble()*0.16
+                val reach=radius*(0.45f+rnd.nextFloat()*0.55f)
+                val sx=f.x+cos(angle).toFloat()*f.size*0.22f
+                val sy=f.y+sin(angle).toFloat()*f.size*0.22f
+                val ex=f.x+cos(angle).toFloat()*reach
+                val ey=f.y+sin(angle).toFloat()*reach
+                val bend=(rnd.nextFloat()-0.5f)*radius*0.34f
+                val mx=(sx+ex)*0.5f-cos(angle).toFloat()*bend
+                val my=(sy+ey)*0.5f-sin(angle).toFloat()*bend
+                val path=Path().apply { moveTo(sx,sy); quadTo(mx,my,ex,ey) }
+                paint.style=Paint.Style.STROKE
+                paint.strokeCap=Paint.Cap.ROUND
+                paint.strokeWidth=(f.size*0.11f).coerceIn(1.2f,5f)
+                paint.color=Color.argb(185,Color.red(color),Color.green(color),Color.blue(color))
+                c.drawPath(path,paint)
+                val branchAngle=angle+(if(n%2==0) 1 else -1)*(0.35+rnd.nextDouble()*0.55)
+                val bx=sx+(ex-sx)*0.58f
+                val by=sy+(ey-sy)*0.58f
+                val branchLength=reach*(0.28f+rnd.nextFloat()*0.24f)
+                val branch=Path().apply {
+                    moveTo(bx,by)
+                    quadTo(bx+cos(branchAngle+0.35).toFloat()*branchLength*0.45f,
+                           by+sin(branchAngle+0.35).toFloat()*branchLength*0.45f,
+                           bx+cos(branchAngle).toFloat()*branchLength,
+                           by+sin(branchAngle).toFloat()*branchLength)
+                }
+                paint.strokeWidth=(f.size*0.065f).coerceIn(0.9f,3f)
+                paint.color=Color.argb(145,Color.red(color),Color.green(color),Color.blue(color))
+                c.drawPath(branch,paint)
+            }
+        }
+    }
+
+    private fun sprout(c:Canvas,x:Float,y:Float,size:Float,color:Int,seed:Int) {
+        val rnd=java.util.Random(seed.toLong())
+        repeat(2) { n ->
+            val angle=rnd.nextDouble()*2.0*PI
+            val len=size*(0.9f+rnd.nextFloat()*1.8f)
+            val path=Path().apply {
+                moveTo(x,y)
+                quadTo(x+cos(angle+0.4).toFloat()*len*0.55f,
+                       y+sin(angle+0.4).toFloat()*len*0.55f,
+                       x+cos(angle).toFloat()*len,
+                       y+sin(angle).toFloat()*len)
+            }
+            paint.style=Paint.Style.STROKE
+            paint.strokeCap=Paint.Cap.ROUND
+            paint.strokeWidth=(size*0.10f).coerceAtLeast(1f)
+            paint.color=Color.argb(155,Color.red(color),Color.green(color),Color.blue(color))
+            c.drawPath(path,paint)
         }
     }
 
