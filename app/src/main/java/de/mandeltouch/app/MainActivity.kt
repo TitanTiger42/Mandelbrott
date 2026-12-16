@@ -44,6 +44,7 @@ class MainActivity : Activity() {
         }
         addTool("Reset") { fractal.clearDrawing(); toast("Bild zurückgesetzt") }
         addTool("Undo") { fractal.undo(); toast("Letzte Spur entfernt") }
+        addTool("◐") { val white=fractal.toggleBackground(); toast(if(white) "Weißer Hintergrund" else "Schwarzer Hintergrund") }
         addTool("JPG") { exportJpg() }
         addTool("MP4") { toggleRecording() }
 
@@ -68,7 +69,7 @@ class MainActivity : Activity() {
     private fun toggleRecording() {
         fractal.toggleRecording { active, message ->
             runOnUiThread {
-                val button = toolbar.getChildAt(3) as Button
+                val button = toolbar.getChildAt(4) as Button
                 button.text = if (active) "STOP" else "MP4"
                 toast(message)
             }
