@@ -33,7 +33,8 @@ class MainActivity : Activity() {
 
         fractal = MandelbrotView(this)
         val root = FrameLayout(this)
-        root.addView(fractal, FrameLayout.LayoutParams(-1, -1))
+        val canvasParams = FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(54) }
+        root.addView(fractal, canvasParams)
 
         toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
