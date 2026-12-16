@@ -234,6 +234,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
             f.lastStampAt=now
             val elapsed=((now-f.started)/1000f).coerceAtLeast(0f)
             val radius=(f.size*1.8f+elapsed*48f).coerceAtMost(300f)
+            f.seed=f.seed*31+now.toInt()+id*17
             drawMandelbrot(c,f.x,f.y,radius*2f,f.color,96,48,f.uncertainty,f.seed)
         }
     }
