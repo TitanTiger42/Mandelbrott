@@ -11,13 +11,15 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * GLES2-Shader-Test mit RGB565-EGL-Format.
- * Rendert einen berechneten Farbverlauf über ein Vollbild-Quadrat.
+ * GPU-basierter Mandelbrot-Renderer für OpenGL ES 2.0.
+ * Verwendet bewusst das auf dem Testgerät funktionierende RGB565-EGL-Format.
  */
 class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.Renderer {
     private var program = 0
     private var positionHandle = -1
     private var uvHandle = -1
+    private var aspectHandle = -1
+    private var aspect = 1f
     private lateinit var vertices: FloatBuffer
 
     private val vertexShaderCode = """
@@ -31,12 +33,42 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
     """.trimIndent()
 
     private val fragmentShaderCode = """
-        precision mediump float;
+        precision highp float;
         varying vec2 vUv;
+        uniform float uAspect;
+
+        vec3 palette(float t) {
+            vec3 a = vec3(0.08, 0.02, 0.16);
+            vec3 b = vec3(0.45, 0.18, 0.55);
+            vec3 c = vec3(0.95, 0.72, 0.24);
+            vec3 d = vec3(0.18, 0.62, 0.78);
+            return a + b * cos(6.28318 * (c * t + d));
+        }
+
         void main() {
-            float wave = 0.5 + 0.5 * sin(vUv.x * 12.0 + vUv.y * 8.0);
-            vec3 color = vec3(vUv.x, vUv.y, wave);
-            gl_FragColor = vec4(color, 1.0);
+            // Der Ausschnitt ist an das Seitenverhältnis angepasst.
+            // So bleibt das Fraktal auf einem hochformatigen Smartphone groß sichtbar.
+            vec2 c = vec2((vUv.x - 0.5) * 3.5 * uAspect - 0.5,
+                          (vUv.y - 0.5) * 3.5);
+            vec2 z = vec2(0.0);
+            float iter = 0.0;
+            const float maxIter = 180.0;
+
+            for (int i = 0; i < 180; i++) {
+                if (dot(z, z) > 256.0) break;
+                z = vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c;
+                iter += 1.0;
+            }
+
+            if (iter >= maxIter) {
+                gl_FragColor = vec4(0.008, 0.012, 0.025, 1.0);
+            } else {
+                float smoothIter = iter + 1.0 - log2(max(1.0, log2(max(dot(z, z), 1.0001))));
+                float t = clamp(smoothIter / 38.0, 0.0, 1.0);
+                vec3 color = palette(t * 2.4 + 0.08);
+                float glow = 0.72 + 0.28 * sin(smoothIter * 0.16);
+                gl_FragColor = vec4(color * glow, 1.0);
+            }
         }
     """.trimIndent()
 
@@ -60,7 +92,7 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        Log.i("MandelTouch", "GLES2 shader test surface created (RGB565)")
+        Log.i("MandelTouch", "Mandelbrot GLES2 surface created (RGB565)")
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDisable(GLES20.GL_BLEND)
 
@@ -68,7 +100,7 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
         val fragment = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentShaderCode)
         if (vertex == 0 || fragment == 0) {
             program = 0
-            Log.e("MandelTouch", "Shader compilation failed")
+            Log.e("MandelTouch", "Mandelbrot shader compilation failed")
             return
         }
 
@@ -88,7 +120,8 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
 
         positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
         uvHandle = GLES20.glGetAttribLocation(program, "aUv")
-        Log.i("MandelTouch", "Shader program linked successfully")
+        aspectHandle = GLES20.glGetUniformLocation(program, "uAspect")
+        Log.i("MandelTouch", "Mandelbrot shader linked successfully")
     }
 
     private fun compileShader(type: Int, source: String): Int {
@@ -106,21 +139,24 @@ class MandelbrotView(context: Context) : GLSurfaceView(context), GLSurfaceView.R
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        GLES20.glViewport(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
+        val safeWidth = width.coerceAtLeast(1)
+        val safeHeight = height.coerceAtLeast(1)
+        aspect = safeWidth.toFloat() / safeHeight.toFloat()
+        GLES20.glViewport(0, 0, safeWidth, safeHeight)
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        GLES20.glClearColor(0.03f, 0.03f, 0.05f, 1f)
+        GLES20.glClearColor(0.008f, 0.012f, 0.025f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         if (program == 0) {
-            // Sichtbarer Fehlerzustand, falls der Shader nicht kompiliert oder verlinkt.
             GLES20.glClearColor(0.8f, 0.0f, 0.7f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             return
         }
 
         GLES20.glUseProgram(program)
+        GLES20.glUniform1f(aspectHandle, aspect)
         vertices.position(0)
         GLES20.glEnableVertexAttribArray(positionHandle)
         GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 16, vertices)
