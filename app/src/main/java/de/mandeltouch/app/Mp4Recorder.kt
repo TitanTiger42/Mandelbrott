@@ -16,10 +16,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Encodes the actual OpenGL drawing surface into an H.264 MP4. */
+/** Encodes the OpenGL surface as H.264 MP4 using a device-supported YUV input layout. */
 class Mp4Recorder(private val context: Context, private val width: Int, private val height: Int) {
     private val codec: MediaCodec
     private val muxer: MediaMuxer
+    private val colorFormat: Int
     private val outputUri: Uri?
     private val outputFile: File?
     private val descriptor: android.os.ParcelFileDescriptor?
@@ -32,48 +33,75 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
     private val frameBytes = ByteArray(width * height * 3 / 2)
 
     init {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val name = "MandelTouch_$stamp.mp4"
-        if (Build.VERSION.SDK_INT >= 29) {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, name)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/MandelTouch")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+        require(width >= 2 && height >= 2 && width % 2 == 0 && height % 2 == 0) { "Ungültige Videogröße: ${width}x${height}" }
+        val encoder = MediaCodec.createEncoderByType("video/avc")
+        val caps = encoder.codecInfo.getCapabilitiesForType("video/avc")
+        val supported = caps.colorFormats.toSet()
+        colorFormat = when {
+            supported.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+            supported.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+            else -> {
+                encoder.release()
+                throw IllegalStateException("Der H.264-Encoder unterstützt kein kompatibles YUV420-Format")
             }
-            outputUri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("MP4-Datei konnte nicht angelegt werden")
-            descriptor = context.contentResolver.openFileDescriptor(outputUri, "w")
-                ?: throw IllegalStateException("MP4-Datei konnte nicht geöffnet werden")
-            outputFile = null
-            muxer = MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        } else {
-            outputUri = null
-            descriptor = null
-            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "MandelTouch")
-            dir.mkdirs()
-            outputFile = File(dir, name)
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         }
 
-        val format = MediaFormat.createVideoFormat("video/avc", width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar)
-            setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 4).coerceIn(1_500_000, 12_000_000))
-            setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = "MandelTouch_$stamp.mp4"
+        var createdUri: Uri? = null
+        var createdDescriptor: android.os.ParcelFileDescriptor? = null
+        var createdFile: File? = null
+        lateinit var createdMuxer: MediaMuxer
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/MandelTouch")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                createdUri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("MP4-Datei konnte nicht angelegt werden")
+                createdDescriptor = context.contentResolver.openFileDescriptor(createdUri, "w")
+                    ?: throw IllegalStateException("MP4-Datei konnte nicht geöffnet werden")
+                createdMuxer = MediaMuxer(createdDescriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            } else {
+                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "MandelTouch")
+                if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Videoordner konnte nicht angelegt werden")
+                createdFile = File(dir, name)
+                createdMuxer = MediaMuxer(createdFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
+            val format = MediaFormat.createVideoFormat("video/avc", width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 4).coerceIn(1_500_000, 12_000_000))
+                setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+        } catch (e: Exception) {
+            try { encoder.stop() } catch (_: Exception) {}
+            encoder.release()
+            try { createdMuxer.release() } catch (_: Exception) {}
+            try { createdDescriptor?.close() } catch (_: Exception) {}
+            if (createdUri != null) try { context.contentResolver.delete(createdUri, null, null) } catch (_: Exception) {}
+            if (createdFile != null) try { createdFile.delete() } catch (_: Exception) {}
+            throw e
         }
-        codec = MediaCodec.createEncoderByType("video/avc")
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
+        codec = encoder
+        muxer = createdMuxer
+        outputUri = createdUri
+        outputFile = createdFile
+        descriptor = createdDescriptor
     }
 
     /** rgba is OpenGL bottom-up RGBA8888. */
     fun addFrame(rgba: ByteArray) {
         if (stopped || rgba.size < width * height * 4) return
-        rgbaToYuv420(rgba, frameBytes)
-        val inputIndex = codec.dequeueInputBuffer(0)
+        rgbaToYuv420(rgba, frameBytes, colorFormat)
+        val inputIndex = codec.dequeueInputBuffer(10_000)
         if (inputIndex >= 0) {
-            val input = codec.getInputBuffer(inputIndex) ?: return
+            val input = codec.getInputBuffer(inputIndex) ?: throw IllegalStateException("Encoder-Eingabepuffer fehlt")
             input.clear()
             input.put(frameBytes)
             val pts = frameIndex * 1_000_000L / frameRate
@@ -83,7 +111,7 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
         drain(false)
     }
 
-    private fun rgbaToYuv420(src: ByteArray, dst: ByteArray) {
+    private fun rgbaToYuv420(src: ByteArray, dst: ByteArray, format: Int) {
         val frameSize = width * height
         var yIndex = 0
         var uIndex = frameSize
@@ -95,13 +123,17 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
                 val r = src[p].toInt() and 255
                 val g = src[p + 1].toInt() and 255
                 val b = src[p + 2].toInt() and 255
-                val yy = (((66*r + 129*g + 25*b + 128) shr 8) + 16).coerceIn(0,255)
-                dst[yIndex++] = yy.toByte()
+                dst[yIndex++] = ((((66*r + 129*g + 25*b + 128) shr 8) + 16).coerceIn(0,255)).toByte()
                 if (y % 2 == 0 && x % 2 == 0) {
                     val u = (((-38*r - 74*g + 112*b + 128) shr 8) + 128).coerceIn(0,255)
                     val v = (((112*r - 94*g - 18*b + 128) shr 8) + 128).coerceIn(0,255)
-                    dst[uIndex++] = u.toByte()
-                    dst[vIndex++] = v.toByte()
+                    if (format == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
+                        dst[uIndex++] = u.toByte()
+                        dst[uIndex++] = v.toByte()
+                    } else {
+                        dst[uIndex++] = u.toByte()
+                        dst[vIndex++] = v.toByte()
+                    }
                 }
             }
         }
@@ -113,16 +145,18 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
             val index = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
             when {
                 index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!end || ++idle > 5) return
+                    if (!end || ++idle > 30) return
                 }
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    if (muxerStarted) throw IllegalStateException("Encoderformat wurde mehrfach geändert")
                     track = muxer.addTrack(codec.outputFormat)
                     muxer.start()
                     muxerStarted = true
                 }
                 index >= 0 -> {
                     val buffer = codec.getOutputBuffer(index)
-                    if (buffer != null && info.size > 0 && muxerStarted) {
+                    if (buffer != null && info.size > 0 && muxerStarted &&
+                        (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                         buffer.position(info.offset)
                         buffer.limit(info.offset + info.size)
                         muxer.writeSampleData(track, buffer, info)
@@ -135,25 +169,30 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
         }
     }
 
+    @Synchronized
     fun finish(): String {
         if (!stopped) {
             stopped = true
             val inputIndex = codec.dequeueInputBuffer(10_000)
             if (inputIndex >= 0) {
                 codec.queueInputBuffer(inputIndex, 0, 0, frameIndex * 1_000_000L / frameRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            } else {
+                throw IllegalStateException("Encoder konnte die Aufnahme nicht abschließen")
             }
             drain(true)
-            try { codec.stop() } catch (_: Exception) {}
-            codec.release()
-            if (muxerStarted) {
-                try { muxer.stop() } catch (_: Exception) {}
+            try { codec.stop() } finally { codec.release() }
+            if (!muxerStarted) {
+                muxer.release()
+                throw IllegalStateException("Es wurden keine Videoframes codiert")
             }
-            muxer.release()
+            try { muxer.stop() } finally { muxer.release() }
+            descriptor?.close()
             if (Build.VERSION.SDK_INT >= 29 && outputUri != null) {
                 val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                context.contentResolver.update(outputUri, values, null, null)
+                val updated = context.contentResolver.update(outputUri, values, null, null)
+                if (updated <= 0) throw IllegalStateException("MP4-Datei konnte nicht freigegeben werden")
             }
-            descriptor?.close()
+            if (frameIndex < 2) throw IllegalStateException("Aufnahme enthält zu wenige Videoframes")
         }
         return outputUri?.toString() ?: outputFile?.absolutePath.orEmpty()
     }
