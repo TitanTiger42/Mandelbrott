@@ -43,7 +43,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.argb(218, 12, 14, 24))
         }
         addTool("Reset") { fractal.clearDrawing(); toast("Bild zurückgesetzt") }
-        addTool("Undo") { fractal.undo(); toast("Letzte Spur entfernt") }
+        addTool("Undo") { toast(if(fractal.undo()) "Letzte Spur entfernt" else "Nichts zum Rückgängigmachen") }
         addTool("◐") { val white=fractal.toggleBackground(); toast(if(white) "Weißer Hintergrund" else "Schwarzer Hintergrund") }
         addTool("JPG") { exportJpg() }
         addTool("MP4") { toggleRecording() }
