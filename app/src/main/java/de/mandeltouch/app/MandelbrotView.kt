@@ -22,7 +22,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
     GLSurfaceView(context, attrs), GLSurfaceView.Renderer {
 
     private data class Finger(var x: Float, var y: Float, var lastX: Float, var lastY: Float,
-                              var speed: Float, var size: Float, val started: Long, var seed: Int, var color: Int, var lastMoveAt: Long, var lastStampAt: Long)
+                              var speed: Float, var size: Float, val started: Long, var seed: Int, var color: Int, var lastMoveAt: Long, var lastStampAt: Long, var uncertainty: Float)
     private val fingers = HashMap<Int, Finger>()
     private val handler = Handler(Looper.getMainLooper())
     private var drawing: Bitmap? = null
@@ -175,7 +175,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
                     saveHistory()
                     val x=event.getX(i); val y=event.getY(i)
                     val size=(event.getTouchMajor(i).coerceAtLeast(18f)*0.45f).coerceIn(7f,42f)
-                    fingers[id]=Finger(x,y,x,y,0f,size,now,id*7919+now.toInt(),spectrum(0f),event.eventTime,0L)
+                    fingers[id]=Finger(x,y,x,y,0f,size,now,id*7919+now.toInt(),spectrum(0f),event.eventTime,0L,0.12f)
                     grow(fingers[id]!!,id); uploadDrawing()
                     handler.removeCallbacks(ticker); handler.postDelayed(ticker,65L)
                 }
@@ -185,7 +185,15 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
                         val x=event.getX(i); val y=event.getY(i)
                         val distance=hypot(x-f.lastX,y-f.lastY)
                         val dt=(event.eventTime-f.lastMoveAt).coerceAtLeast(1L).toFloat()
-                        if(distance>1f) { f.speed=(distance/dt).coerceIn(0f,5f); f.color=spectrum(f.speed); f.lastMoveAt=event.eventTime }
+                        if(distance>1f) {
+                            val oldSpeed=f.speed
+                            f.speed=(distance/dt).coerceIn(0f,5f)
+                            f.color=spectrum(f.speed)
+                            val acceleration=abs(f.speed-oldSpeed)
+                            f.uncertainty=(0.10f+f.speed*0.13f+acceleration*0.10f).coerceIn(0.08f,0.85f)
+                            f.seed=f.seed*31+(distance*17f).toInt()+event.eventTime.toInt()
+                            f.lastMoveAt=event.eventTime
+                        }
                         f.x=x; f.y=y
                         val touch=event.getTouchMajor(i)
                         f.size=(touch.coerceAtLeast(18f)*0.72f).coerceIn(12f,90f)
@@ -200,7 +208,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
                                     paint.strokeWidth=(f.size*0.72f).coerceIn(5f,42f)
                                     paint.color=Color.argb(235,Color.red(col),Color.green(col),Color.blue(col))
                                     c.drawLine(f.lastX,f.lastY,x,y,paint)
-                                    if(distance>max(32f,f.size*1.4f)) drawMandelbrot(c,x,y,(f.size*2.5f).coerceIn(35f,150f),col,64,34)
+                                    if(distance>max(32f,f.size*1.4f)) drawMandelbrot(c,x,y,(f.size*2.5f).coerceIn(35f,150f),col,64,34,f.uncertainty,f.seed)
                                 }
                             }
                             f.lastX=x; f.lastY=y
@@ -226,25 +234,35 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
             f.lastStampAt=now
             val elapsed=((now-f.started)/1000f).coerceAtLeast(0f)
             val radius=(f.size*1.8f+elapsed*48f).coerceAtMost(300f)
-            drawMandelbrot(c,f.x,f.y,radius*2f,f.color,96,48)
+            drawMandelbrot(c,f.x,f.y,radius*2f,f.color,96,48,f.uncertainty,f.seed)
         }
     }
 
-    private fun drawMandelbrot(c:Canvas,cx:Float,cy:Float,size:Float,color:Int,res:Int,maxIter:Int) {
+    private fun drawMandelbrot(c:Canvas,cx:Float,cy:Float,size:Float,color:Int,res:Int,maxIter:Int,uncertainty:Float,seed:Int) {
         val pixels=IntArray(res*res)
+        val random=java.util.Random(seed.toLong())
+        val variation=uncertainty.coerceIn(0f,0.9f)
+        val hueShift=(random.nextFloat()*variation*150f).toInt()
         val cr=Color.red(color); val cg=Color.green(color); val cb=Color.blue(color)
         for(py in 0 until res) {
-            val ci=py.toFloat()/(res-1)*3f-1.5f
+            val ciBase=py.toFloat()/(res-1)*3f-1.5f
             for(px in 0 until res) {
-                val real=px.toFloat()/(res-1)*3.2f-2.2f
+                val realBase=px.toFloat()/(res-1)*3.2f-2.2f
+                val jitter=(random.nextFloat()-0.5f)*variation*0.16f
+                val ci=ciBase+jitter
+                val real=realBase+(random.nextFloat()-0.5f)*variation*0.16f
                 var zr=0f; var zi=0f; var iter=0
                 while(zr*zr+zi*zi<=4f && iter<maxIter) {
                     val next=zr*zr-zi*zi+real
                     zi=2f*zr*zi+ci; zr=next; iter++
                 }
+                val localShift=(random.nextFloat()*variation*90f).toInt()
+                val rr=(cr+hueShift+localShift).coerceIn(0,255)
+                val gg=(cg-localShift/2).coerceIn(0,255)
+                val bb=(cb+hueShift/2+localShift).coerceIn(0,255)
                 pixels[py*res+px]=when {
-                    iter==maxIter -> Color.argb(242,cr,cg,cb)
-                    iter>7 -> Color.argb(((iter-7).toFloat()/(maxIter-7)*125f).toInt().coerceIn(0,125),cr,cg,cb)
+                    iter==maxIter -> Color.argb(242,rr,gg,bb)
+                    iter>5 -> Color.argb(((iter-5).toFloat()/(maxIter-5)*190f).toInt().coerceIn(0,190),rr,gg,bb)
                     else -> Color.TRANSPARENT
                 }
             }
@@ -268,27 +286,36 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
 
     private fun saveHistory() {
         synchronized(this) {
-            drawing?.let {
-                history.addLast(it.copy(Bitmap.Config.ARGB_8888,false))
-                while(history.size>4) history.removeFirst()
-            }
+            val current=drawing ?: return
+            val snapshot=current.copy(Bitmap.Config.ARGB_8888,false)
+            history.addLast(snapshot)
+            while(history.size>12) history.removeFirst().recycle()
         }
     }
 
-    fun undo() {
-        synchronized(fingers) { fingers.clear(); handler.removeCallbacks(ticker) }
-        synchronized(this) {
-            if(history.isNotEmpty()) {
-                drawing=history.removeLast()
-                drawingCanvas=Canvas(drawing!!)
+    fun undo(): Boolean {
+        synchronized(fingers) {
+            fingers.clear()
+            handler.removeCallbacks(ticker)
+        }
+        val restored=synchronized(this) {
+            if(history.isEmpty()) false
+            else {
+                val previous=history.removeLast()
+                val old=drawing
+                drawing=previous
+                drawingCanvas=Canvas(previous)
+                old?.recycle()
+                true
             }
         }
-        uploadDrawing()
+        if(restored) uploadDrawing()
+        return restored
     }
 
     fun clearDrawing() {
         synchronized(fingers) { fingers.clear(); handler.removeCallbacks(ticker) }
-        synchronized(this) { drawingCanvas?.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR); history.clear() }
+        synchronized(this) { drawingCanvas?.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR); history.forEach { if(it !== drawing) it.recycle() }; history.clear() }
         uploadDrawing()
     }
 
