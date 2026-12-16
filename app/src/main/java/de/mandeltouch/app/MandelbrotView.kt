@@ -22,7 +22,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
     GLSurfaceView(context, attrs), GLSurfaceView.Renderer {
 
     private data class Finger(var x: Float, var y: Float, var lastX: Float, var lastY: Float,
-                              var speed: Float, var size: Float, val started: Long, var seed: Int)
+                              var speed: Float, var size: Float, val started: Long, var seed: Int, var color: Int, var lastMoveAt: Long, var lastStampAt: Long)
     private val fingers = HashMap<Int, Finger>()
     private val handler = Handler(Looper.getMainLooper())
     private var drawing: Bitmap? = null
@@ -120,7 +120,6 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
         GLES20.glViewport(0,0,widthPx,heightPx)
         synchronized(this) {
             if(drawing==null || drawing!!.width!=widthPx || drawing!!.height!=heightPx) {
-                drawing?.recycle()
                 drawing=Bitmap.createBitmap(widthPx,heightPx,Bitmap.Config.ARGB_8888)
                 drawingCanvas=Canvas(drawing!!)
             }
@@ -176,7 +175,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
                     saveHistory()
                     val x=event.getX(i); val y=event.getY(i)
                     val size=(event.getTouchMajor(i).coerceAtLeast(18f)*0.45f).coerceIn(7f,42f)
-                    fingers[id]=Finger(x,y,x,y,0f,size,now,id*7919+now.toInt())
+                    fingers[id]=Finger(x,y,x,y,0f,size,now,id*7919+now.toInt(),spectrum(0f),event.eventTime,0L)
                     grow(fingers[id]!!,id); uploadDrawing()
                     handler.removeCallbacks(ticker); handler.postDelayed(ticker,65L)
                 }
@@ -185,28 +184,23 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
                         val id=event.getPointerId(i); val f=fingers[id]?:continue
                         val x=event.getX(i); val y=event.getY(i)
                         val distance=hypot(x-f.lastX,y-f.lastY)
-                        f.speed=(distance/65f).coerceIn(0f,8f)
+                        val dt=(event.eventTime-f.lastMoveAt).coerceAtLeast(1L).toFloat()
+                        if(distance>1f) { f.speed=(distance/dt).coerceIn(0f,5f); f.color=spectrum(f.speed); f.lastMoveAt=event.eventTime }
                         f.x=x; f.y=y
                         val touch=event.getTouchMajor(i)
-                        f.size=(touch.coerceAtLeast(22f)*0.48f).coerceIn(10f,58f)
+                        f.size=(touch.coerceAtLeast(18f)*0.72f).coerceIn(12f,90f)
                         if(distance>0.5f) {
                             synchronized(this) {
                                 val c=drawingCanvas
                                 if(c!=null) {
-                                    val col=spectrum(f.speed)
+                                    val col=f.color
                                     paint.style=Paint.Style.STROKE
                                     paint.strokeCap=Paint.Cap.ROUND
                                     paint.strokeJoin=Paint.Join.ROUND
                                     paint.strokeWidth=(f.size*0.72f).coerceIn(5f,42f)
                                     paint.color=Color.argb(235,Color.red(col),Color.green(col),Color.blue(col))
                                     c.drawLine(f.lastX,f.lastY,x,y,paint)
-                                    val steps=ceil(distance/5f).toInt().coerceIn(1,80)
-                                    for(k in 1..steps) {
-                                        val t=k.toFloat()/steps
-                                        val px=f.lastX+(x-f.lastX)*t
-                                        val py=f.lastY+(y-f.lastY)*t
-                                        if(k%3==0) sprout(c,px,py,f.size*0.65f,col,f.seed+k+now.toInt()/90)
-                                    }
+                                    if(distance>max(32f,f.size*1.4f)) drawMandelbrot(c,x,y,(f.size*2.5f).coerceIn(35f,150f),col,64,34)
                                 }
                             }
                             f.lastX=x; f.lastY=y
@@ -227,73 +221,44 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
     private fun grow(f:Finger,id:Int) {
         synchronized(this) {
             val c=drawingCanvas?:return
-            val elapsed=((System.currentTimeMillis()-f.started)/1000f).coerceAtLeast(0f)
-            val radius=(f.size*0.7f+elapsed*10f).coerceAtMost(190f)
-            val color=spectrum(f.speed)
-            val halo=Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.color=Color.argb(18,Color.red(color),Color.green(color),Color.blue(color))
-                style=Paint.Style.FILL
-            }
-            c.drawCircle(f.x,f.y,(f.size*0.55f).coerceAtLeast(8f),halo)
-            val rnd=java.util.Random((f.seed.toLong()+elapsed.toInt()*31L+id).toLong())
-            val count=12
-            for(n in 0 until count) {
-                val angle=2.0*PI*n/count+rnd.nextDouble()*0.16
-                val reach=radius*(0.45f+rnd.nextFloat()*0.55f)
-                val sx=f.x+cos(angle).toFloat()*f.size*0.22f
-                val sy=f.y+sin(angle).toFloat()*f.size*0.22f
-                val ex=f.x+cos(angle).toFloat()*reach
-                val ey=f.y+sin(angle).toFloat()*reach
-                val bend=(rnd.nextFloat()-0.5f)*radius*0.34f
-                val mx=(sx+ex)*0.5f-cos(angle).toFloat()*bend
-                val my=(sy+ey)*0.5f-sin(angle).toFloat()*bend
-                val path=Path().apply { moveTo(sx,sy); quadTo(mx,my,ex,ey) }
-                paint.style=Paint.Style.STROKE
-                paint.strokeCap=Paint.Cap.ROUND
-                paint.strokeWidth=(f.size*0.11f).coerceIn(1.2f,5f)
-                paint.color=Color.argb(185,Color.red(color),Color.green(color),Color.blue(color))
-                c.drawPath(path,paint)
-                val branchAngle=angle+(if(n%2==0) 1 else -1)*(0.35+rnd.nextDouble()*0.55)
-                val bx=sx+(ex-sx)*0.58f
-                val by=sy+(ey-sy)*0.58f
-                val branchLength=reach*(0.28f+rnd.nextFloat()*0.24f)
-                val branch=Path().apply {
-                    moveTo(bx,by)
-                    quadTo(bx+cos(branchAngle+0.35).toFloat()*branchLength*0.45f,
-                           by+sin(branchAngle+0.35).toFloat()*branchLength*0.45f,
-                           bx+cos(branchAngle).toFloat()*branchLength,
-                           by+sin(branchAngle).toFloat()*branchLength)
-                }
-                paint.strokeWidth=(f.size*0.065f).coerceIn(0.9f,3f)
-                paint.color=Color.argb(145,Color.red(color),Color.green(color),Color.blue(color))
-                c.drawPath(branch,paint)
-            }
+            val now=System.currentTimeMillis()
+            if(now-f.lastStampAt<105L) return
+            f.lastStampAt=now
+            val elapsed=((now-f.started)/1000f).coerceAtLeast(0f)
+            val radius=(f.size*1.8f+elapsed*48f).coerceAtMost(300f)
+            drawMandelbrot(c,f.x,f.y,radius*2f,f.color,96,48)
         }
     }
 
-    private fun sprout(c:Canvas,x:Float,y:Float,size:Float,color:Int,seed:Int) {
-        val rnd=java.util.Random(seed.toLong())
-        repeat(2) { n ->
-            val angle=rnd.nextDouble()*2.0*PI
-            val len=size*(0.9f+rnd.nextFloat()*1.8f)
-            val path=Path().apply {
-                moveTo(x,y)
-                quadTo(x+cos(angle+0.4).toFloat()*len*0.55f,
-                       y+sin(angle+0.4).toFloat()*len*0.55f,
-                       x+cos(angle).toFloat()*len,
-                       y+sin(angle).toFloat()*len)
+    private fun drawMandelbrot(c:Canvas,cx:Float,cy:Float,size:Float,color:Int,res:Int,maxIter:Int) {
+        val pixels=IntArray(res*res)
+        val cr=Color.red(color); val cg=Color.green(color); val cb=Color.blue(color)
+        for(py in 0 until res) {
+            val ci=py.toFloat()/(res-1)*3f-1.5f
+            for(px in 0 until res) {
+                val real=px.toFloat()/(res-1)*3.2f-2.2f
+                var zr=0f; var zi=0f; var iter=0
+                while(zr*zr+zi*zi<=4f && iter<maxIter) {
+                    val next=zr*zr-zi*zi+real
+                    zi=2f*zr*zi+ci; zr=next; iter++
+                }
+                pixels[py*res+px]=when {
+                    iter==maxIter -> Color.argb(242,cr,cg,cb)
+                    iter>7 -> Color.argb(((iter-7).toFloat()/(maxIter-7)*125f).toInt().coerceIn(0,125),cr,cg,cb)
+                    else -> Color.TRANSPARENT
+                }
             }
-            paint.style=Paint.Style.STROKE
-            paint.strokeCap=Paint.Cap.ROUND
-            paint.strokeWidth=(size*0.10f).coerceAtLeast(1f)
-            paint.color=Color.argb(155,Color.red(color),Color.green(color),Color.blue(color))
-            c.drawPath(path,paint)
         }
+        val stamp=Bitmap.createBitmap(pixels,res,res,Bitmap.Config.ARGB_8888)
+        val dst=RectF(cx-size/2f,cy-size/2f,cx+size/2f,cy+size/2f)
+        paint.style=Paint.Style.FILL; paint.alpha=255; paint.isFilterBitmap=true
+        c.drawBitmap(stamp,null,dst,paint)
+        stamp.recycle()
     }
 
     private fun spectrum(speed:Float):Int {
         val stops=intArrayOf(Color.rgb(105,0,0),Color.RED,Color.YELLOW,Color.GREEN,Color.CYAN,Color.BLUE,Color.rgb(75,0,150))
-        val t=(speed/5f).coerceIn(0f,0.999f)*(stops.size-1)
+        val t=(speed/2.2f).coerceIn(0f,0.999f)*(stops.size-1)
         val i=t.toInt(); val q=t-i
         return Color.rgb(
             (Color.red(stops[i])*(1-q)+Color.red(stops[i+1])*q).toInt(),
@@ -305,15 +270,15 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
         synchronized(this) {
             drawing?.let {
                 history.addLast(it.copy(Bitmap.Config.ARGB_8888,false))
-                while(history.size>8) history.removeFirst().recycle()
+                while(history.size>4) history.removeFirst()
             }
         }
     }
 
     fun undo() {
+        synchronized(fingers) { fingers.clear(); handler.removeCallbacks(ticker) }
         synchronized(this) {
             if(history.isNotEmpty()) {
-                drawing?.recycle()
                 drawing=history.removeLast()
                 drawingCanvas=Canvas(drawing!!)
             }
@@ -323,7 +288,7 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
 
     fun clearDrawing() {
         synchronized(fingers) { fingers.clear(); handler.removeCallbacks(ticker) }
-        synchronized(this) { drawingCanvas?.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR); history.forEach{it.recycle()}; history.clear() }
+        synchronized(this) { drawingCanvas?.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR); history.clear() }
         uploadDrawing()
     }
 
