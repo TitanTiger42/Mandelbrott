@@ -234,6 +234,9 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
             f.lastStampAt=now
             val elapsed=((now-f.started)/1000f).coerceAtLeast(0f)
             val radius=(f.size*1.8f+elapsed*48f).coerceAtMost(300f)
+            // Keep uncertainty visibly alive even while the finger is stationary.
+            val pulse = abs(sin(now * 0.0031f + id * 1.73f))
+            f.uncertainty=(0.46f + pulse*0.34f + f.speed*0.035f).coerceIn(0.45f,0.92f)
             f.seed=f.seed*31+now.toInt()+id*17
             drawMandelbrot(c,f.x,f.y,radius*2f,f.color,96,48,f.uncertainty,f.seed)
         }
@@ -249,18 +252,20 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
             val ciBase=py.toFloat()/(res-1)*3f-1.5f
             for(px in 0 until res) {
                 val realBase=px.toFloat()/(res-1)*3.2f-2.2f
-                val jitter=(random.nextFloat()-0.5f)*variation*0.16f
+                // Stronger coordinate turbulence makes the fractal edge visibly uneven.
+                val jitter=(random.nextFloat()-0.5f)*variation*0.58f
                 val ci=ciBase+jitter
-                val real=realBase+(random.nextFloat()-0.5f)*variation*0.16f
+                val real=realBase+(random.nextFloat()-0.5f)*variation*0.58f
                 var zr=0f; var zi=0f; var iter=0
                 while(zr*zr+zi*zi<=4f && iter<maxIter) {
                     val next=zr*zr-zi*zi+real
                     zi=2f*zr*zi+ci; zr=next; iter++
                 }
-                val localShift=(random.nextFloat()*variation*90f).toInt()
-                val rr=(cr+hueShift+localShift).coerceIn(0,255)
-                val gg=(cg-localShift/2).coerceIn(0,255)
-                val bb=(cb+hueShift/2+localShift).coerceIn(0,255)
+                val localShift=(random.nextFloat()*variation*190f).toInt()
+                val hueNoise=(random.nextFloat()-0.5f)*variation*150f
+                val rr=(cr+hueShift+localShift+hueNoise).toInt().coerceIn(0,255)
+                val gg=(cg-localShift*0.72f-hueNoise*0.35f).toInt().coerceIn(0,255)
+                val bb=(cb+hueShift/2+localShift-hueNoise).toInt().coerceIn(0,255)
                 pixels[py*res+px]=when {
                     iter==maxIter -> Color.argb(242,rr,gg,bb)
                     iter>5 -> Color.argb(((iter-5).toFloat()/(maxIter-5)*190f).toInt().coerceIn(0,190),rr,gg,bb)
