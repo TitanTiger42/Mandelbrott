@@ -110,7 +110,7 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
                 } finally {
                     image.close()
                 }
-                codec.queueInputBuffer(inputIndex, 0, 0, pts, 0)
+                codec.queueInputBuffer(inputIndex, 0, frameBytes.size, pts, 0)
             } else {
                 rgbaToYuv420(rgba, frameBytes, colorFormat)
                 val input = codec.getInputBuffer(inputIndex) ?: throw IllegalStateException("Encoder-Eingabepuffer fehlt")
