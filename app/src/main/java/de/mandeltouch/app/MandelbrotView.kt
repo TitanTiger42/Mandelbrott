@@ -300,14 +300,30 @@ class MandelbrotView @JvmOverloads constructor(context: Context, attrs: Attribut
             handler.removeCallbacks(ticker)
         }
         val restored=synchronized(this) {
-            if(history.isEmpty()) false
-            else {
-                val previous=history.removeLast()
-                val old=drawing
-                drawing=previous
-                drawingCanvas=Canvas(previous)
-                old?.recycle()
-                true
+            if(history.isEmpty()) {
+                false
+            } else {
+                val snapshot=history.removeLast()
+                if(snapshot.isRecycled) {
+                    false
+                } else {
+                    val replacement=try {
+                        snapshot.copy(Bitmap.Config.ARGB_8888,false)
+                    } catch(e:Exception) {
+                        Log.e("MandelTouch","Undo snapshot could not be copied",e)
+                        null
+                    }
+                    snapshot.recycle()
+                    if(replacement==null) {
+                        false
+                    } else {
+                        val old=drawing
+                        drawing=replacement
+                        drawingCanvas=Canvas(replacement)
+                        old?.recycle()
+                        true
+                    }
+                }
             }
         }
         if(restored) uploadDrawing()
