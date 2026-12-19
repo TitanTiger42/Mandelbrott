@@ -38,6 +38,7 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
         val caps = encoder.codecInfo.getCapabilitiesForType("video/avc")
         val supported = caps.colorFormats.toSet()
         colorFormat = when {
+            supported.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
             supported.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
             supported.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
             else -> {
@@ -98,17 +99,70 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
     /** rgba is OpenGL bottom-up RGBA8888. */
     fun addFrame(rgba: ByteArray) {
         if (stopped || rgba.size < width * height * 4) return
-        rgbaToYuv420(rgba, frameBytes, colorFormat)
         val inputIndex = codec.dequeueInputBuffer(10_000)
         if (inputIndex >= 0) {
-            val input = codec.getInputBuffer(inputIndex) ?: throw IllegalStateException("Encoder-Eingabepuffer fehlt")
-            input.clear()
-            input.put(frameBytes)
             val pts = frameIndex * 1_000_000L / frameRate
-            codec.queueInputBuffer(inputIndex, 0, frameBytes.size, pts, 0)
+            if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                val image = codec.getInputImage(inputIndex)
+                    ?: throw IllegalStateException("Encoder-YUV-Bildpuffer fehlt")
+                try {
+                    rgbaToFlexibleYuv420(rgba, image)
+                } finally {
+                    image.close()
+                }
+                codec.queueInputBuffer(inputIndex, 0, 0, pts, 0)
+            } else {
+                rgbaToYuv420(rgba, frameBytes, colorFormat)
+                val input = codec.getInputBuffer(inputIndex) ?: throw IllegalStateException("Encoder-Eingabepuffer fehlt")
+                input.clear()
+                input.put(frameBytes)
+                codec.queueInputBuffer(inputIndex, 0, frameBytes.size, pts, 0)
+            }
             frameIndex++
         }
         drain(false)
+    }
+
+    private fun rgbaToFlexibleYuv420(src: ByteArray, image: android.media.Image) {
+        val planes = image.planes
+        if (planes.size < 3) throw IllegalStateException("Encoder lieferte weniger als drei YUV-Ebenen")
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val yBuffer = yPlane.buffer
+        val uBuffer = uPlane.buffer
+        val vBuffer = vPlane.buffer
+        val yBase = yBuffer.position()
+        val uBase = uBuffer.position()
+        val vBase = vBuffer.position()
+
+        for (y in 0 until height) {
+            val sourceY = height - 1 - y
+            for (x in 0 until width) {
+                val p = (sourceY * width + x) * 4
+                val r = src[p].toInt() and 255
+                val g = src[p + 1].toInt() and 255
+                val b = src[p + 2].toInt() and 255
+                val yy = (((66*r + 129*g + 25*b + 128) shr 8) + 16).coerceIn(0,255)
+                yBuffer.put(yBase + y * yPlane.rowStride + x * yPlane.pixelStride, yy.toByte())
+            }
+        }
+
+        for (y in 0 until height step 2) {
+            val sourceY = height - 1 - y
+            for (x in 0 until width step 2) {
+                val p = (sourceY * width + x) * 4
+                val r = src[p].toInt() and 255
+                val g = src[p + 1].toInt() and 255
+                val b = src[p + 2].toInt() and 255
+                val u = (((-38*r - 74*g + 112*b + 128) shr 8) + 128).coerceIn(0,255)
+                val v = (((112*r - 94*g - 18*b + 128) shr 8) + 128).coerceIn(0,255)
+                val cx = x / 2
+                val cy = y / 2
+                uBuffer.put(uBase + cy * uPlane.rowStride + cx * uPlane.pixelStride, u.toByte())
+                vBuffer.put(vBase + cy * vPlane.rowStride + cx * vPlane.pixelStride, v.toByte())
+            }
+        }
     }
 
     private fun rgbaToYuv420(src: ByteArray, dst: ByteArray, format: Int) {
@@ -139,13 +193,14 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
         }
     }
 
-    private fun drain(end: Boolean) {
+    private fun drain(end: Boolean): Boolean {
         var idle = 0
         while (true) {
             val index = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
             when {
                 index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!end || ++idle > 30) return
+                    if (!end) return false
+                    if (++idle > 100) return false
                 }
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     if (muxerStarted) throw IllegalStateException("Encoderformat wurde mehrfach geändert")
@@ -163,7 +218,7 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
                     }
                     val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     codec.releaseOutputBuffer(index, false)
-                    if (eos) return
+                    if (eos) return true
                 }
             }
         }
@@ -173,13 +228,19 @@ class Mp4Recorder(private val context: Context, private val width: Int, private 
     fun finish(): String {
         if (!stopped) {
             stopped = true
-            val inputIndex = codec.dequeueInputBuffer(10_000)
-            if (inputIndex >= 0) {
-                codec.queueInputBuffer(inputIndex, 0, 0, frameIndex * 1_000_000L / frameRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            } else {
-                throw IllegalStateException("Encoder konnte die Aufnahme nicht abschließen")
+            var eosQueued = false
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!eosQueued && System.currentTimeMillis() < deadline) {
+                val inputIndex = codec.dequeueInputBuffer(10_000)
+                if (inputIndex >= 0) {
+                    codec.queueInputBuffer(inputIndex, 0, 0, frameIndex * 1_000_000L / frameRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    eosQueued = true
+                } else {
+                    drain(false)
+                }
             }
-            drain(true)
+            if (!eosQueued) throw IllegalStateException("Encoder konnte das Video-Ende nicht einreihen")
+            if (!drain(true)) throw IllegalStateException("Encoder hat das MP4-Ende nicht abgeschlossen")
             try { codec.stop() } finally { codec.release() }
             if (!muxerStarted) {
                 muxer.release()
